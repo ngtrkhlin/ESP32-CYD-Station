@@ -20,18 +20,20 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         $lat = test_input($_POST["lat"]);
         $lng = test_input($_POST["lng"]);
 
-        // NEW: Capture PM Data (using isset to prevent errors if missing)
+        // --- FIXED SECTION BELOW ---
+        // Changed "pm25" to "pm2_5" to match the ESP32 code
         $pm1 = isset($_POST["pm1"]) ? test_input($_POST["pm1"]) : "";
-        $pm25 = isset($_POST["pm25"]) ? test_input($_POST["pm25"]) : "";
+        $pm25 = isset($_POST["pm2_5"]) ? test_input($_POST["pm2_5"]) : ""; 
         $pm4 = isset($_POST["pm4"]) ? test_input($_POST["pm4"]) : "";
         $pm10 = isset($_POST["pm10"]) ? test_input($_POST["pm10"]) : "";
+        // ---------------------------
         
         $conn = new mysqli($servername, $username, $password, $dbname);
         if ($conn->connect_error) {
             die("Connection failed: " . $conn->connect_error);
         } 
         
-        // NEW: Updated SQL to include PM columns
+        // Ensure your database column names match these exactly: pm1_0, pm2_5, pm4_0, pm10_0
         $sql = "INSERT INTO SensorData (sensor, location, value1, value2, value3, lat, lng, pm1_0, pm2_5, pm4_0, pm10_0)
         VALUES ('" . $sensor . "', '" . $location . "', '" . $value1 . "', '" . $value2 . "', '" . $value3 . "', '" . $lat . "', '" . $lng . "', '" . $pm1 . "', '" . $pm25 . "', '" . $pm4 . "', '" . $pm10 . "')";
         
