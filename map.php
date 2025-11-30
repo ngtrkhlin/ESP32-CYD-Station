@@ -9,19 +9,32 @@ if (!isset($_SESSION['user_id'])) {
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Rover Map</title>
+    <title>Rover Map - Sensor Project</title>
+    <link rel="stylesheet" href="assets/style.css">
     <!-- Essential Leaflet.js for OpenStreetMap -->
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body>
 
-    <h1>Rover GPS Locations</h1>
-    <a href="esp-data.php">Go back to Data Table</a>
-    <br><br>
+<div class="container">
+    <div class="header">
+        <h1>Rover GPS Locations</h1>
+        <div class="user-info">
+            <div class="welcome">Welcome, <strong><?php echo htmlspecialchars($_SESSION['username']); ?></strong></div>
+        </div>
+    </div>
 
-    <!-- Map Container (Must have defined height) -->
-    <div id="map" style="height: 600px; width: 100%;"></div>
+    <div class="nav">
+        <a href="esp-data.php">Data Log</a>
+        <a href="stats.php">View Stats</a>
+        <a href="map.php">View Map</a>
+        <a href="logout.php" class="logout-btn">Logout</a>
+    </div>
+
+    <div class="content">
+        <!-- Map Container (Must have defined height) -->
+        <div id="map" class="map-container" style="height: 600px; width: 100%;"></div>
 
 <?php
 $servername = "localhost";
@@ -72,6 +85,9 @@ $conn->close();
         }
     }
 </script>
+
+    </div>
+</div>
 
 </body>
 </html>

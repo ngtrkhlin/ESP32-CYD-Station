@@ -65,36 +65,68 @@ $conn->close();
 
 <!DOCTYPE html>
 <html>
+<head>
+    <title>Statistics - Sensor Project</title>
+    <link rel="stylesheet" href="assets/style.css">
+</head>
 <body>
 
-    <h1>Ride Statistics</h1>
-    <a href="esp-data.php">Back to Log</a> | <a href="map.php">View Map</a>
-    <br><br>
+<div class="container">
+    <div class="header">
+        <h1>Ride Statistics</h1>
+        <div class="user-info">
+            <div class="welcome">Welcome, <strong><?php echo htmlspecialchars($_SESSION['username']); ?></strong></div>
+        </div>
+    </div>
 
-    <hr>
-    
-    <h3>Total Data Points</h3>
-    <p><?php echo $totalPoints; ?></p>
+    <div class="nav">
+        <a href="esp-data.php">Data Log</a>
+        <a href="stats.php">View Stats</a>
+        <a href="map.php">View Map</a>
+        <a href="logout.php" class="logout-btn">Logout</a>
+    </div>
 
-    <h3>Total Distance Travelled</h3>
-    <p><?php echo number_format($totalDistance, 4); ?> km</p>
-    <p><i>(Note: Distance will be 0 if the GPS coordinates do not change)</i></p>
+    <div class="content">
+        <div class="stats-container">
+            <div class="stat-card">
+                <h3>Total Data Points</h3>
+                <p><?php echo $totalPoints; ?></p>
+            </div>
 
-    <h3>Total Duration</h3>
-    <p>
-        <?php 
-            if($startTime && $endTime) {
-                $start = new DateTime($startTime);
-                $end = new DateTime($endTime);
-                $diff = $start->diff($end);
-                echo $diff->format('%H hours %I minutes %S seconds');
-            } else {
-                echo "0";
-            }
-        ?>
-    </p>
+            <div class="stat-card">
+                <h3>Total Distance Travelled</h3>
+                <p><?php echo number_format($totalDistance, 4); ?> km</p>
+                <p class="note">(Note: Distance will be 0 if GPS coordinates do not change)</p>
+            </div>
 
-    <hr>
+            <div class="stat-card">
+                <h3>Total Duration</h3>
+                <p>
+                    <?php 
+                        if($startTime && $endTime) {
+                            $start = new DateTime($startTime);
+                            $end = new DateTime($endTime);
+                            $diff = $start->diff($end);
+                            echo $diff->format('%H:%I:%S');
+                        } else {
+                            echo "00:00:00";
+                        }
+                    ?>
+                </p>
+                <p class="note">
+                    <?php 
+                        if($startTime && $endTime) {
+                            $start = new DateTime($startTime);
+                            $end = new DateTime($endTime);
+                            $diff = $start->diff($end);
+                            echo $diff->format('%H hours %I minutes %S seconds');
+                        }
+                    ?>
+                </p>
+            </div>
+        </div>
+    </div>
+</div>
 
 </body>
 </html>

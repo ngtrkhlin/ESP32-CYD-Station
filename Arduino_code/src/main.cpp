@@ -21,7 +21,7 @@ const char* serverName = "http://192.168.0.38/sensor_project/post-esp-data.php";
 String apiKeyValue = "tPmAT5Ab3j7F9";
 String sensorName = "BME280";
 String sensorLocation = "Home";
-const char* timezone = "Europe/Warsaw";
+const char* timezone = "Europe/Warsagit w";
 
 // ---------------------------------------------------------
 // 2. HARDWARE PINS (Standard CYD)
