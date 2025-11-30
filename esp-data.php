@@ -2,8 +2,8 @@
 <html><body>
 <?php
 $servername = "localhost";
-$username = "esp_user";
-$password = "WSBembLAB777M";
+$username = "root";
+$password = "";
 $dbname = "esp_data";
 
 $conn = new mysqli($servername, $username, $password, $dbname);

@@ -1,7 +1,7 @@
 <?php
 $servername = "localhost";
 $username = "root";
-$password = " "; 
+$password = ""; 
 $dbname = "esp_data";
 
 $api_key_value = "tPmAT5Ab3j7F9"; 
