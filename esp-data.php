@@ -1,22 +1,39 @@
+<?php
+session_start();
+// Check if user is logged in
+if (!isset($_SESSION['user_id'])) {
+    header("Location: login.php"); // Send them to login page
+    exit();
+}
+?>
 <!DOCTYPE html>
 <html><body>
+
+<h1>Sensor Data Log</h1>
+<p>
+    <a href="stats.php">View Stats</a> |
+    <a href="logout.php">Logout</a> |
+    <a href="map.php">View Map</a> | 
+    <strong>Download Data: </strong>
+    <a href="export.php?format=csv"><button>CSV / Excel</button></a>
+    <a href="export.php?format=json"><button>JSON</button></a>
+    <a href="export.php?format=xml"><button>XML</button></a>
+</p>
+<br>
+
 <?php
 $servername = "localhost";
 $username = "root";
 $password = "";
 $dbname = "esp_data";
 
-// Create connection
 $conn = new mysqli($servername, $username, $password, $dbname);
-// Check connection
-if ($conn->connect_error) {
-    die("Connection failed: " . $conn->connect_error);
-} 
+if ($conn->connect_error) { die("Connection failed: " . $conn->connect_error); } 
 
-// UPDATED SQL: Added lat and lng
-$sql = "SELECT id, sensor, location, value1, value2, value3, lat, lng, reading_time FROM SensorData ORDER BY id DESC";
+// NEW: Added pm columns to SELECT
+$sql = "SELECT id, sensor, location, value1, value2, value3, lat, lng, pm1_0, pm2_5, pm4_0, pm10_0, reading_time FROM SensorData ORDER BY id DESC";
 
-echo '<table cellspacing="5" cellpadding="5">
+echo '<table border="1" cellspacing="0" cellpadding="5">
       <tr> 
         <td>ID</td> 
         <td>Sensor</td> 
@@ -24,6 +41,10 @@ echo '<table cellspacing="5" cellpadding="5">
         <td>Temperature</td> 
         <td>Humidity</td>
         <td>Pressure</td> 
+        <td>PM 1.0</td>
+        <td>PM 2.5</td>
+        <td>PM 4.0</td>
+        <td>PM 10</td>
         <td>Latitude</td>
         <td>Longitude</td>
         <td>Timestamp</td> 
@@ -31,27 +52,20 @@ echo '<table cellspacing="5" cellpadding="5">
  
 if ($result = $conn->query($sql)) {
     while ($row = $result->fetch_assoc()) {
-        $row_id = $row["id"];
-        $row_sensor = $row["sensor"];
-        $row_location = $row["location"];
-        $row_value1 = $row["value1"];
-        $row_value2 = $row["value2"]; 
-        $row_value3 = $row["value3"]; 
-        // NEW GPS ROWS
-        $row_lat = $row["lat"];
-        $row_lng = $row["lng"];
-        $row_reading_time = $row["reading_time"];
-        
         echo '<tr> 
-                <td>' . $row_id . '</td> 
-                <td>' . $row_sensor . '</td> 
-                <td>' . $row_location . '</td> 
-                <td>' . $row_value1 . '</td> 
-                <td>' . $row_value2 . '</td>
-                <td>' . $row_value3 . '</td> 
-                <td>' . $row_lat . '</td>
-                <td>' . $row_lng . '</td>
-                <td>' . $row_reading_time . '</td> 
+                <td>' . $row["id"] . '</td> 
+                <td>' . $row["sensor"] . '</td> 
+                <td>' . $row["location"] . '</td> 
+                <td>' . $row["value1"] . '</td> 
+                <td>' . $row["value2"] . '</td>
+                <td>' . $row["value3"] . '</td> 
+                <td>' . $row["pm1_0"] . '</td>
+                <td>' . $row["pm2_5"] . '</td>
+                <td>' . $row["pm4_0"] . '</td>
+                <td>' . $row["pm10_0"] . '</td>
+                <td>' . $row["lat"] . '</td>
+                <td>' . $row["lng"] . '</td>
+                <td>' . $row["reading_time"] . '</td> 
               </tr>';
     }
     $result->free();
