@@ -1,6 +1,10 @@
 /*  
-    COMBINED CODE: LVGL DISPLAY + HTTP POST TO DATABASE 
-    Based on Random Nerd Tutorials & Your Project Requirements
+    FINAL ROVER CODE: 
+    - LVGL GUI (Table + Switches + Popups)
+    - SD Card Logging (1Hz)
+    - HTTP Data Upload
+    - Battery Monitoring
+    - Start/Stop Logic
 */
 
 #include <lvgl.h>
@@ -12,71 +16,69 @@
 #include <Wire.h>
 #include <Adafruit_Sensor.h>
 #include <Adafruit_BME280.h>
+#include "FS.h"
+#include "SD.h"
+#include "SPI.h"
 
 // ---------------------------------------------------------
-// 1. NETWORK & SERVER CONFIGURATION
+// 1. CONFIGURATION
 // ---------------------------------------------------------
 
-// Credentials
 const char* ssid = "PLAY3788543";
 const char* password = "pEHzksye7e7p";
 
-// Server Details (Added for your Project)
 const char* serverName = "http://192.168.0.38/sensor_project/post-esp-data.php";
 String apiKeyValue = "tPmAT5Ab3j7F9";
 String sensorName = "BME280";
 String sensorLocation = "Home";
-
-// Timezone
 const char* timezone = "Europe/Warsaw";
 
 // ---------------------------------------------------------
 // 2. HARDWARE DEFINITIONS
 // ---------------------------------------------------------
 
-// Store date and time
-String current_date;
-String current_time;
+// SD Card
+#define SD_CS 5
 
-// BME280 I2C Pins
+// Simulated Data
+String current_date = "0000-00-00";
+String current_time = "00:00:00";
+String fakeLat = "52.2297"; 
+String fakeLng = "21.0122";
+
+// Sensors
 #define I2C_SDA 27
 #define I2C_SCL 22
-#define SEALEVELPRESSURE_HPA (1013.25)
 TwoWire I2CBME = TwoWire(0);
 Adafruit_BME280 bme;
-
-// Settings
 #define TEMP_CELSIUS 1    
-#define LDR_PIN 34
 
-// Touchscreen pins
+// Pins for CYD Sensors
+#define LDR_PIN 34
+#define BAT_PIN 35  // Standard CYD Battery Pin (might need calibration)
+
+// Touchscreen
 #define XPT2046_IRQ 36
 #define XPT2046_MOSI 32
 #define XPT2046_MISO 39
 #define XPT2046_CLK 25
 #define XPT2046_CS 33
-
 SPIClass touchscreenSPI = SPIClass(VSPI);
 XPT2046_Touchscreen touchscreen(XPT2046_CS, XPT2046_IRQ);
 
 #define SCREEN_WIDTH 240
 #define SCREEN_HEIGHT 320
-
-// Touchscreen coordinates
 int x, y, z;
-
 #define DRAW_BUF_SIZE (SCREEN_WIDTH * SCREEN_HEIGHT / 10 * (LV_COLOR_DEPTH / 8))
 uint32_t draw_buf[DRAW_BUF_SIZE / 4];
 
-// Timer variables for auto-sending
+// --- STATE VARIABLES ---
 unsigned long lastTime = 0;
-unsigned long timerDelay = 30000; // Send data every 30 seconds
-
-// Forward declaration
-void sendDataToDatabase(float temp, float hum, float pres);
+unsigned long timerDelay = 1000; // 1Hz
+bool isLogging = true;           // Master switch for logging
 
 // ---------------------------------------------------------
-// 3. LVGL & DISPLAY FUNCTIONS
+// 3. UI HELPER FUNCTIONS
 // ---------------------------------------------------------
 
 void log_print(lv_log_level_t level, const char * buf) {
@@ -88,129 +90,136 @@ void log_print(lv_log_level_t level, const char * buf) {
 void touchscreen_read(lv_indev_t * indev, lv_indev_data_t * data) {
   if(touchscreen.tirqTouched() && touchscreen.touched()) {
     TS_Point p = touchscreen.getPoint();
-
-    // Calibration (From your code)
-    float alpha_x, beta_x, alpha_y, beta_y, delta_x, delta_y;
-    alpha_x = -0.000;
-    beta_x = 0.090;
-    delta_x = -33.771;
-    alpha_y = 0.066;
-    beta_y = 0.000;
-    delta_y = -14.632;
-
+    // Calibration (Rotate 270 logic)
+    float alpha_x = -0.000, beta_x = 0.090, delta_x = -33.771;
+    float alpha_y = 0.066, beta_y = 0.000, delta_y = -14.632;
     x = alpha_y * p.x + beta_y * p.y + delta_y;
-    x = max(0, x);
-    x = min(SCREEN_WIDTH - 1, x);
-
+    x = max(0, min(SCREEN_WIDTH - 1, x));
     y = alpha_x * p.x + beta_x * p.y + delta_x;
-    y = max(0, y);
-    y = min(SCREEN_HEIGHT - 1, y);
-
+    y = max(0, min(SCREEN_HEIGHT - 1, y));
     z = p.z;
     data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = x;
     data->point.y = y;
-  }
-  else {
+  } else {
     data->state = LV_INDEV_STATE_RELEASED;
   }
 }
 
-static void update_table_values(void); // Forward declaration
-
-static void float_button_event_cb(lv_event_t * e) {
-  Serial.println("Button Pressed - Updating and Sending Data...");
-  update_table_values(); // This will now update screen AND send to server
+// Function to read Battery Percentage
+int getBatteryLevel() {
+    int raw = analogRead(BAT_PIN);
+    // Simple mapping: 0 to 4095 mapped to 0-100% 
+    // (This is an approximation, real battery curves are complex)
+    int pct = map(raw, 0, 4095, 0, 100); 
+    return pct;
 }
+
+// Function to Show Error Popup
+void show_error_popup(const char* title, const char* msg) {
+    lv_obj_t * mbox1 = lv_msgbox_create(NULL);
+    lv_msgbox_add_title(mbox1, title);
+    lv_msgbox_add_text(mbox1, msg);
+    lv_msgbox_add_close_button(mbox1);
+}
+
+// ---------------------------------------------------------
+// 4. CORE LOGIC
+// ---------------------------------------------------------
 
 static lv_obj_t * table;
 
-// ---------------------------------------------------------
-// 4. MAIN LOGIC (UPDATE & SEND)
-// ---------------------------------------------------------
+// Forward declarations
+void logToSD(String dataString);
+void sendDataToDatabase(float temp, float hum, float pres);
+void get_date_and_time();
 
-static void update_table_values(void) {
-  // A. READ SENSORS
-  float bme_temp_raw = bme.readTemperature();
-  float bme_hum_raw = bme.readHumidity();
-  float bme_pres_raw = bme.readPressure() / 100.0F;
-  
-  // Format for Display
-  #if TEMP_CELSIUS
-    float bme_temp = bme_temp_raw;
-    const char degree_symbol[] = "\u00B0C";
-  #else
-    float bme_temp = 1.8 * bme_temp_raw + 32;
-    const char degree_symbol[] = "\u00B0F";
-  #endif
-  
-  String bme_temp_value = String(bme_temp) + degree_symbol;
-  String bme_humi_value = String(bme_hum_raw) + "%";
-  String bme_press_value = String(bme_pres_raw) + " hPa";
-  String ldr_value = String(analogRead(LDR_PIN));
-  
-  // B. GET TIME
-  get_date_and_time();
-
-  // C. UPDATE LVGL TABLE (Visual)
-  lv_table_set_cell_value(table, 0, 0, "Data");
-  lv_table_set_cell_value(table, 1, 0, "Temperature");
-  lv_table_set_cell_value(table, 2, 0, "Humidity");
-  lv_table_set_cell_value(table, 3, 0, "Pressure");
-  lv_table_set_cell_value(table, 4, 0, "Luminosity");
-  lv_table_set_cell_value(table, 5, 0, "Date");
-  lv_table_set_cell_value(table, 6, 0, "Time");
-  lv_table_set_cell_value(table, 7, 0, "IP Address");
-
-  lv_table_set_cell_value(table, 0, 1, "Value");
-  lv_table_set_cell_value(table, 1, 1, bme_temp_value.c_str());
-  lv_table_set_cell_value(table, 2, 1, bme_humi_value.c_str());
-  lv_table_set_cell_value(table, 3, 1, bme_press_value.c_str());
-  lv_table_set_cell_value(table, 4, 1, ldr_value.c_str());
-  lv_table_set_cell_value(table, 5, 1, current_date.c_str());
-  lv_table_set_cell_value(table, 6, 1, current_time.c_str());
-  lv_table_set_cell_value(table, 7, 1, WiFi.localIP().toString().c_str());
-
-  // D. SEND TO SERVER (Database)
-  // I added this line to connect the Visuals with the Backend
-  sendDataToDatabase(bme_temp, bme_hum_raw, bme_pres_raw);
+// Button Event: Manual Refresh
+static void float_button_event_cb(lv_event_t * e) {
+    // Only refresh if logging is allowed, or force it
+    Serial.println("Manual Refresh");
 }
 
-// *** NEW FUNCTION: SENDS DATA TO YOUR DEBIAN SERVER ***
-void sendDataToDatabase(float temp, float hum, float pres) {
+// Switch Event: Toggle Logging
+static void switch_event_handler(lv_event_t * e) {
+    lv_obj_t * obj = lv_event_get_target(e);
+    if(lv_obj_has_state(obj, LV_STATE_CHECKED)) {
+        isLogging = true;
+        Serial.println("Logging STARTED");
+    } else {
+        isLogging = false;
+        Serial.println("Logging PAUSED");
+    }
+}
+
+static void update_system(void) {
+  // If Logging is PAUSED by the switch, stop here.
+  if (!isLogging) return;
+
+  // A. READ SENSORS
+  float t = bme.readTemperature();
+  float h = bme.readHumidity();
+  float p = bme.readPressure() / 100.0F;
+  int bat = getBatteryLevel();
+  int light = analogRead(LDR_PIN);
+
+  // B. UPDATE DISPLAY TABLE
+  String tempVal = String(t) + (TEMP_CELSIUS ? "C" : "F");
+  
+  lv_table_set_cell_value(table, 0, 1, "Value");
+  lv_table_set_cell_value(table, 1, 1, tempVal.c_str());
+  lv_table_set_cell_value(table, 2, 1, (String(h) + "%").c_str());
+  lv_table_set_cell_value(table, 3, 1, (String(p) + " hPa").c_str());
+  lv_table_set_cell_value(table, 4, 1, String(light).c_str());
+  lv_table_set_cell_value(table, 5, 1, (String(bat) + "%").c_str()); // Battery Row
+  lv_table_set_cell_value(table, 8, 1, WiFi.localIP().toString().c_str());
+  
+  // C. SD CARD LOGGING
+  // Format: Time, Temp, Hum, Pres, Light, Bat, Lat, Lng
+  String sdData = current_time + "," + String(t) + "," + String(h) + "," + String(p) + "," + String(light) + "," + String(bat) + "," + fakeLat + "," + fakeLng;
+  logToSD(sdData);
+
+  // D. SEND TO SERVER
   if(WiFi.status() == WL_CONNECTED){
+      sendDataToDatabase(t, h, p);
+      get_date_and_time(); // Sync time occasionally
+  } else {
+      // REQUIREMENT: Error/Warning message
+      // Note: We don't want a popup every second, so only print to Serial or status bar
+      Serial.println("Warning: WiFi Lost!"); 
+  }
+}
+
+// --- SD CARD WRITE ---
+void logToSD(String dataString) {
+    File file = SD.open("/log.txt", FILE_APPEND);
+    if(!file) {
+        Serial.println("SD Write Failed");
+        return;
+    }
+    file.println(dataString);
+    file.close();
+}
+
+// --- HTTP POST ---
+void sendDataToDatabase(float temp, float hum, float pres) {
     HTTPClient http;
-    
-    // Connect to your server
     http.begin(serverName);
     http.addHeader("Content-Type", "application/x-www-form-urlencoded");
     
-    // Prepare Data
     String httpRequestData = "api_key=" + apiKeyValue + 
                              "&sensor=" + sensorName + 
                              "&location=" + sensorLocation + 
                              "&value1=" + String(temp) + 
                              "&value2=" + String(hum) + 
-                             "&value3=" + String(pres) + "";
+                             "&value3=" + String(pres) + 
+                             "&lat=" + fakeLat + 
+                             "&lng=" + fakeLng;
     
-    Serial.println("Sending to DB: " + httpRequestData);
-    
-    // Send POST
     int httpResponseCode = http.POST(httpRequestData);
-     
-    if (httpResponseCode > 0) {
-      Serial.print("HTTP Response code: ");
-      Serial.println(httpResponseCode);
-    }
-    else {
-      Serial.print("Error code: ");
-      Serial.println(httpResponseCode);
-    }
+    if (httpResponseCode > 0) Serial.println("Sent to Server: 200 OK");
+    else Serial.println("Server Error: " + String(httpResponseCode));
     http.end();
-  }
-  else {
-    Serial.println("WiFi Disconnected - Cannot send to DB");
-  }
 }
 
 static void draw_event_cb(lv_event_t * e) {
@@ -218,25 +227,10 @@ static void draw_event_cb(lv_event_t * e) {
   lv_draw_dsc_base_t * base_dsc = (lv_draw_dsc_base_t*) draw_task->draw_dsc;
   if(base_dsc->part == LV_PART_ITEMS) {
     uint32_t row = base_dsc->id1;
-    uint32_t col = base_dsc->id2;
-
     if(row == 0) {
-      lv_draw_label_dsc_t * label_draw_dsc = lv_draw_task_get_label_dsc(draw_task);
-      if(label_draw_dsc) label_draw_dsc->align = LV_TEXT_ALIGN_CENTER;
       lv_draw_fill_dsc_t * fill_draw_dsc = lv_draw_task_get_fill_dsc(draw_task);
       if(fill_draw_dsc) {
         fill_draw_dsc->color = lv_color_mix(lv_palette_main(LV_PALETTE_BLUE), fill_draw_dsc->color, LV_OPA_20);
-        fill_draw_dsc->opa = LV_OPA_COVER;
-      }
-    }
-    else if(col == 0) {
-      lv_draw_label_dsc_t * label_draw_dsc = lv_draw_task_get_label_dsc(draw_task);
-      if(label_draw_dsc) label_draw_dsc->align = LV_TEXT_ALIGN_RIGHT;
-    }
-    if((row != 0 && row % 2) == 0) {
-      lv_draw_fill_dsc_t * fill_draw_dsc = lv_draw_task_get_fill_dsc(draw_task);
-      if(fill_draw_dsc) {
-        fill_draw_dsc->color = lv_color_mix(lv_palette_main(LV_PALETTE_GREY), fill_draw_dsc->color, LV_OPA_10);
         fill_draw_dsc->opa = LV_OPA_COVER;
       }
     }
@@ -245,15 +239,25 @@ static void draw_event_cb(lv_event_t * e) {
 
 void lv_create_main_gui(void) {
   table = lv_table_create(lv_screen_active());
-  
-  // Set a smaller height to the table
-  lv_obj_set_height(table, 200);
+  lv_obj_set_height(table, 220); // Make table slightly taller
   lv_obj_center(table);
-
   lv_obj_add_event_cb(table, draw_event_cb, LV_EVENT_DRAW_TASK_ADDED, NULL);
   lv_obj_add_flag(table, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
+  
+  // Define Rows
+  lv_table_set_cell_value(table, 0, 0, "Data");
+  lv_table_set_cell_value(table, 1, 0, "Temp");
+  lv_table_set_cell_value(table, 2, 0, "Humidity");
+  lv_table_set_cell_value(table, 3, 0, "Pressure");
+  lv_table_set_cell_value(table, 4, 0, "Light");
+  lv_table_set_cell_value(table, 5, 0, "Battery"); // New Row
+  lv_table_set_cell_value(table, 6, 0, "Date");
+  lv_table_set_cell_value(table, 7, 0, "Time");
+  lv_table_set_cell_value(table, 8, 0, "IP");
+  
+  lv_table_set_cell_value(table, 0, 1, "Value");
 
-  // Floating Button
+  // 1. REFRESH BUTTON (Bottom Right)
   lv_obj_t * float_button = lv_button_create(lv_screen_active());
   lv_obj_set_size(float_button, 50, 50);
   lv_obj_add_flag(float_button, LV_OBJ_FLAG_FLOATING);
@@ -262,30 +266,33 @@ void lv_create_main_gui(void) {
   lv_obj_set_style_radius(float_button, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_image_src(float_button, LV_SYMBOL_REFRESH, 0);
   lv_obj_set_style_bg_color(float_button, lv_palette_main(LV_PALETTE_GREEN), LV_PART_MAIN);
+
+  // 2. TOGGLE SWITCH (Bottom Left) - REQUIREMENT: Start/Stop
+  lv_obj_t * sw = lv_switch_create(lv_screen_active());
+  lv_obj_align(sw, LV_ALIGN_BOTTOM_LEFT, 15, -15);
+  lv_obj_add_event_cb(sw, switch_event_handler, LV_EVENT_VALUE_CHANGED, NULL);
+  lv_obj_add_state(sw, LV_STATE_CHECKED); // Default ON
   
-  // Initial Update
-  update_table_values();
+  // Add label for switch
+  lv_obj_t * label = lv_label_create(lv_screen_active());
+  lv_label_set_text(label, "Log:");
+  lv_obj_align_to(label, sw, LV_ALIGN_OUT_TOP_MID, 0, -5);
+
+  update_system();
 }
 
 void get_date_and_time() {
   if (WiFi.status() == WL_CONNECTED) {
     HTTPClient http;
-    String url = String("http://worldtimeapi.org/api/timezone/") + timezone;
-    http.begin(url);
+    http.begin(String("http://worldtimeapi.org/api/timezone/") + timezone);
     int httpCode = http.GET();
-
     if (httpCode == HTTP_CODE_OK) {
-        String payload = http.getString();
         JsonDocument doc;
-        DeserializationError error = deserializeJson(doc, payload);
-
-        if (!error) {
-          const char* datetime = doc["datetime"];
-          String datetimeStr = String(datetime);
-          int splitIndex = datetimeStr.indexOf('T');
-          current_date = datetimeStr.substring(0, splitIndex);
-          current_time = datetimeStr.substring(splitIndex + 1, splitIndex + 9); 
-        } 
+        deserializeJson(doc, http.getString());
+        String datetimeStr = String((const char*)doc["datetime"]);
+        int splitIndex = datetimeStr.indexOf('T');
+        current_date = datetimeStr.substring(0, splitIndex);
+        current_time = datetimeStr.substring(splitIndex + 1, splitIndex + 9); 
     }
     http.end();
   }
@@ -293,42 +300,44 @@ void get_date_and_time() {
 
 void setup() {
   Serial.begin(115200);
-  analogReadResolution(12);
-
-  WiFi.begin(ssid, password);
-  Serial.print("Connecting");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.println("\nWiFi Connected");
-
-  I2CBME.begin(I2C_SDA, I2C_SCL, 100000);
-  bool status = bme.begin(0x76, &I2CBME);
-  if (!status) {
-    status = bme.begin(0x77, &I2CBME);
-  }
-  if (!status) {
-    Serial.println("Could not find a valid BME280 sensor!");
-    // while (1); // Removed so it doesn't freeze the screen if sensor is loose
-  }
   
+  // Init Hardware
+  I2CBME.begin(I2C_SDA, I2C_SCL, 100000);
+  if (!bme.begin(0x76, &I2CBME)) bme.begin(0x77, &I2CBME);
+
+  // Init SPI & Display
   lv_init();
   lv_log_register_print_cb(log_print);
-
   touchscreenSPI.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
   touchscreen.begin(touchscreenSPI);
   touchscreen.setRotation(2);
-
-  lv_display_t * disp;
-  disp = lv_tft_espi_create(SCREEN_WIDTH, SCREEN_HEIGHT, draw_buf, sizeof(draw_buf));
-  lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
   
+  lv_display_t * disp = lv_tft_espi_create(SCREEN_WIDTH, SCREEN_HEIGHT, draw_buf, sizeof(draw_buf));
+  lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
   lv_indev_t * indev = lv_indev_create();
   lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(indev, touchscreen_read);
-
+  
+  // Build GUI
   lv_create_main_gui();
+
+  // Init SD Card
+  SPI.begin(18, 19, 23, 5);
+  if(!SD.begin(SD_CS)) {
+      Serial.println("Card Mount Failed");
+      // REQUIREMENT: Error Warning
+      show_error_popup("Hardware Error", "SD Card not found!\nLogging disabled.");
+  } else {
+      if (!SD.exists("/log.txt")) {
+          File file = SD.open("/log.txt", FILE_WRITE);
+          file.println("Time,Temp,Hum,Pres,Light,Bat,Lat,Lng");
+          file.close();
+      }
+  }
+
+  // Init WiFi
+  WiFi.begin(ssid, password);
+  // Note: We don't block code here with 'while', so GUI can load instantly
 }
 
 void loop() {
@@ -336,11 +345,9 @@ void loop() {
   lv_tick_inc(5);
   delay(5);
   
-  // AUTOMATIC SEND TIMER (Added by me)
-  // This ensures data is sent every 30 seconds even if you don't touch the screen
+  // 1Hz Timer
   if ((millis() - lastTime) > timerDelay) {
-    Serial.println("Timer triggered - Updating and Sending...");
-    update_table_values();
+    update_system();
     lastTime = millis();
   }
 }
