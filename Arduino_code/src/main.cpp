@@ -13,7 +13,7 @@
 #include <Adafruit_BME280.h>
 
 // ---------------------------------------------------------
-// 1. NETWORK & SERVER CONFIG
+// 1. CONFIGURATION
 // ---------------------------------------------------------
 const char* ssid = "PLAY3788543";
 const char* password = "pEHzksye7e7p";
@@ -24,68 +24,82 @@ String sensorLocation = "Home";
 const char* timezone = "Europe/Warsaw";
 
 // ---------------------------------------------------------
-// 2. HARDWARE
+// 2. HARDWARE PINS (Standard CYD)
 // ---------------------------------------------------------
 #define CYD_LED_PIN 21
-
-// Touchscreen
-#define XPT_CS 33
-#define XPT_IRQ 36
+#define XPT_CS 33 
 #define XPT_MOSI 32
 #define XPT_MISO 39
 #define XPT_CLK 25
-SPIClass touchSPI(HSPI);
-XPT2046_Touchscreen touchscreen(XPT_CS, XPT_IRQ);
 
-// BME280
+// Initialize Touch in Polling Mode (No IRQ)
+XPT2046_Touchscreen touchscreen(XPT_CS); 
+SPIClass touchSPI(HSPI);
+
 #define I2C_SDA 27
 #define I2C_SCL 22
 TwoWire I2CBME = TwoWire(0);
 Adafruit_BME280 bme;
 
-// SD Card
 #define SD_CS 5
 #define SD_MOSI 23
 #define SD_MISO 19
 #define SD_SCK 18
 
-// Analog Sensors
 #define LDR_PIN 34
 #define BAT_PIN 35
 
-// Coordinates (Warsaw based on your timezone)
 String fakeLat = "52.2297";
 String fakeLng = "21.0122";
-
-// PM Sensor variables
-float pm1_0 = 0;
-float pm2_5 = 0;
-float pm4_0 = 0;
-float pm10  = 0;
+float pm1_0 = 0, pm2_5 = 0, pm4_0 = 0, pm10 = 0;
 
 // ---------------------------------------------------------
-// 3. DISPLAY CONFIG
+// 3. LVGL & TFT SETUP
 // ---------------------------------------------------------
 #define SCREEN_WIDTH 320
 #define SCREEN_HEIGHT 240
-#define DRAW_BUF_SIZE (SCREEN_WIDTH * SCREEN_HEIGHT / 20 * (LV_COLOR_DEPTH / 8))
+#define DRAW_BUF_SIZE (SCREEN_WIDTH * SCREEN_HEIGHT / 10 * (LV_COLOR_DEPTH / 8))
 uint32_t draw_buf[DRAW_BUF_SIZE / 4];
 TFT_eSPI tft = TFT_eSPI();
 
 // ---------------------------------------------------------
-// 4. STATE VARIABLES
+// 4. GLOBAL UI HANDLES
 // ---------------------------------------------------------
+lv_obj_t * label_status;
+lv_obj_t * label_weather;
+lv_obj_t * label_air;
+lv_obj_t * label_sys;
+
 unsigned long lastTime = 0;
-unsigned long timerDelay = 30000; // Increased to 30s to be polite to APIs
-bool isLogging = true;
+unsigned long timerDelay = 15000; // 15 seconds
+String current_date = "-";
+String current_time = "-";
 bool sdAvailable = false;
-static lv_obj_t * table;
-String current_date = "0000-00-00";
-String current_time = "00:00:00";
 
 // ---------------------------------------------------------
-// 5. LVGL DRIVER FUNCTIONS
+// 5. TOUCHPAD DRIVER (With Debug Cursor)
 // ---------------------------------------------------------
+void my_touchpad_read(lv_indev_t * indev, lv_indev_data_t * data) {
+    if(touchscreen.touched()) {
+        TS_Point p = touchscreen.getPoint();
+        
+        // --- CALIBRATION --- 
+        // 1. If cursor moves LEFT when you move RIGHT: Swap 200 and 3700.
+        // 2. If cursor moves UP when you move DOWN: Swap 240 and 3800.
+        int tx = map(p.x, 200, 3700, 0, SCREEN_WIDTH);
+        int ty = map(p.y, 240, 3800, 0, SCREEN_HEIGHT);
+        
+        tx = constrain(tx, 0, SCREEN_WIDTH - 1);
+        ty = constrain(ty, 0, SCREEN_HEIGHT - 1);
+
+        data->state = LV_INDEV_STATE_PRESSED;
+        data->point.x = tx;
+        data->point.y = ty;
+    } else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
+}
+
 void my_disp_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     uint32_t w = area->x2 - area->x1 + 1;
     uint32_t h = area->y2 - area->y1 + 1;
@@ -96,245 +110,161 @@ void my_disp_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map) {
     lv_display_flush_ready(disp);
 }
 
-void my_touchpad_read(lv_indev_t * indev, lv_indev_data_t * data) {
-    if(touchscreen.touched()) {
-        TS_Point p = touchscreen.getPoint();
-        // Calibration for CYD 2.8 inch (Adjust if touches are inverted)
-        int tx = map(p.x, 200, 3700, 0, SCREEN_WIDTH);
-        int ty = map(p.y, 240, 3800, 0, SCREEN_HEIGHT);
-        tx = constrain(tx, 0, SCREEN_WIDTH-1);
-        ty = constrain(ty, 0, SCREEN_HEIGHT-1);
-        data->state = LV_INDEV_STATE_PRESSED;
-        data->point.x = tx;
-        data->point.y = ty;
-    } else data->state = LV_INDEV_STATE_RELEASED;
-}
-
-void log_print(lv_log_level_t level, const char * buf) {
-    Serial.println(buf);
-}
+void log_print(lv_log_level_t level, const char * buf) { Serial.println(buf); }
 
 // ---------------------------------------------------------
-// 6. HELPERS & API
+// 6. LOGIC & API
 // ---------------------------------------------------------
-
-// FIXED: Using JsonDocument for ArduinoJson v7
 void get_date_and_time() {
     if(WiFi.status()==WL_CONNECTED) {
         HTTPClient http;
-        // Using worldtimeapi
         http.begin(String("http://worldtimeapi.org/api/timezone/") + timezone);
-        int code = http.GET();
-        if(code==200){
-            String payload = http.getString();
-            JsonDocument doc; 
-            DeserializationError error = deserializeJson(doc, payload);
-
-            if (!error) {
-                String datetimeStr = String((const char*)doc["datetime"]);
-                int split = datetimeStr.indexOf('T');
-                current_date = datetimeStr.substring(0, split);
-                current_time = datetimeStr.substring(split+1, split+9);
-            }
+        if(http.GET()==200){
+            JsonDocument doc; deserializeJson(doc, http.getString());
+            String dt = String((const char*)doc["datetime"]);
+            int split = dt.indexOf('T');
+            current_date = dt.substring(0, split);
+            current_time = dt.substring(split+1, split+6);
         }
         http.end();
     }
 }
 
-// NEW: Fetch Air Quality from Open-Meteo
 void get_air_quality() {
     if(WiFi.status() == WL_CONNECTED) {
         HTTPClient http;
-        // URL for PM10 and PM2.5 based on Lat/Lon
         String url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + fakeLat + 
-                     "&longitude=" + fakeLng + 
-                     "&current=pm10,pm2_5&timezone=auto";
-        
+                     "&longitude=" + fakeLng + "&current=pm10,pm2_5&timezone=auto";
         http.begin(url);
-        int code = http.GET();
-        
-        if (code == 200) {
-            String payload = http.getString();
-            JsonDocument doc;
-            DeserializationError error = deserializeJson(doc, payload);
-
-            if (!error) {
-                // Open-Meteo returns units in "current_units" and values in "current"
-                pm10  = doc["current"]["pm10"];
-                pm2_5 = doc["current"]["pm2_5"];
-                // Note: OpenMeteo standard free tier doesn't easily give PM1.0/4.0
-                // We will simulate them roughly based on standard ratios for display
-                pm1_0 = pm2_5 * 0.6; 
-                pm4_0 = pm2_5 * 1.2; 
-                
-                Serial.println("Updated Air Quality: PM2.5=" + String(pm2_5) + " PM10=" + String(pm10));
-            } else {
-                Serial.print("JSON Error: "); Serial.println(error.c_str());
-            }
-        } else {
-            Serial.print("Air Quality HTTP Error: "); Serial.println(code);
+        if (http.GET() == 200) {
+            JsonDocument doc; deserializeJson(doc, http.getString());
+            pm10  = doc["current"]["pm10"];
+            pm2_5 = doc["current"]["pm2_5"];
+            pm1_0 = pm2_5 * 0.6; pm4_0 = pm2_5 * 1.2; 
         }
         http.end();
     }
 }
 
-int getBatteryLevel() { 
-    // Basic mapping for generic ESP32 pin - calibrate as needed
-    return map(analogRead(BAT_PIN), 0, 4095, 0, 100); 
-}
-
-void logToSD(String dataString){
-    if(sdAvailable){
-        File file = SD.open("/log.txt", FILE_APPEND);
-        if(file){ 
-            file.println(dataString); 
-            file.close(); 
-        } else {
-            Serial.println("Failed to write to SD");
-        }
-    }
-}
-
-// ---------------------------------------------------------
-// 7. SEND DATA TO SERVER
-// ---------------------------------------------------------
-void sendDataToDatabase(float temp, float hum, float pres){
+void sendDataToDatabase(float t, float h, float p){
     if(WiFi.status()==WL_CONNECTED){
         HTTPClient http;
         http.begin(serverName);
         http.addHeader("Content-Type","application/x-www-form-urlencoded");
-        
-        String httpRequestData = "api_key="+apiKeyValue+
-                                 "&sensor="+sensorName+
-                                 "&location="+sensorLocation+
-                                 "&value1="+String(temp)+
-                                 "&value2="+String(hum)+
-                                 "&value3="+String(pres)+
-                                 "&pm1="+String(pm1_0)+
-                                 "&pm2_5="+String(pm2_5)+
-                                 "&pm4="+String(pm4_0)+
-                                 "&pm10="+String(pm10)+
-                                 "&lat="+fakeLat+
-                                 "&lng="+fakeLng;
-        
-        // Debugging: Print what we are sending
-        Serial.println("Posting Data: " + httpRequestData);
-        
-        int code = http.POST(httpRequestData);
-        Serial.print("Database HTTP Code: "); Serial.println(code);
-        
-        if (code != 200) {
-            String response = http.getString();
-            Serial.println("Server Response: " + response);
-        }
-        
+        String data = "api_key="+apiKeyValue+"&sensor="+sensorName+"&location="+sensorLocation+
+                      "&value1="+String(t)+"&value2="+String(h)+"&value3="+String(p)+
+                      "&pm1="+String(pm1_0)+"&pm2_5="+String(pm2_5)+"&pm4="+String(pm4_0)+"&pm10="+String(pm10)+
+                      "&lat="+fakeLat+"&lng="+fakeLng;
+        http.POST(data);
         http.end();
-    } else {
-        Serial.println("WiFi Disconnected. Cannot send data.");
     }
 }
 
-// ---------------------------------------------------------
-// 8. GUI & UPDATE
-// ---------------------------------------------------------
-void update_system() {
-    if(!isLogging) return;
+void logToSD(String s){
+    if(sdAvailable){ File f = SD.open("/log.txt", FILE_APPEND); if(f){ f.println(s); f.close(); }}
+}
 
-    // 1. Fetch Local Sensor Data
+// ---------------------------------------------------------
+// 7. SIMPLE GUI (TAB VIEW)
+// ---------------------------------------------------------
+void create_gui() {
+    // 1. Create a Tabview
+    lv_obj_t * tabview = lv_tabview_create(lv_screen_active());
+    lv_tabview_set_tab_bar_position(tabview, LV_DIR_TOP);
+    
+    // --- FIX FOR LVGL 9 ---
+    // Instead of lv_tabview_set_tab_bar_height, we use generic sizing:
+    lv_obj_set_height(lv_tabview_get_tab_bar(tabview), 50);
+
+    // 2. Add Tabs
+    lv_obj_t * t1 = lv_tabview_add_tab(tabview, "Weather");
+    lv_obj_t * t2 = lv_tabview_add_tab(tabview, "Air Qual");
+    lv_obj_t * t3 = lv_tabview_add_tab(tabview, "System");
+
+    // 3. Status Bar (Floating at bottom)
+    label_status = lv_label_create(lv_screen_active());
+    lv_label_set_text(label_status, "Status: Init...");
+    lv_obj_align(label_status, LV_ALIGN_BOTTOM_MID, 0, -5);
+
+    // 4. Tab 1 Content: Weather
+    label_weather = lv_label_create(t1);
+    lv_label_set_text(label_weather, "Loading Sensors...");
+    lv_obj_center(label_weather);
+
+    // 5. Tab 2 Content: Air
+    label_air = lv_label_create(t2);
+    lv_label_set_text(label_air, "Loading API...");
+    lv_obj_center(label_air);
+
+    // 6. Tab 3 Content: System
+    label_sys = lv_label_create(t3);
+    lv_label_set_text(label_sys, "Loading Info...");
+    lv_obj_center(label_sys);
+
+    // 7. ENABLE CURSOR (Visual Touch Debugging)
+    // In LVGL 9, use lv_image_create instead of lv_img_create
+    lv_obj_t * cursor_obj = lv_image_create(lv_screen_active());
+    lv_image_set_src(cursor_obj, LV_SYMBOL_GPS); 
+    lv_indev_t * indev = lv_indev_get_next(NULL);
+    if(indev) lv_indev_set_cursor(indev, cursor_obj);
+}
+void update_system() {
     float t = bme.readTemperature();
     float h = bme.readHumidity();
-    float p = bme.readPressure()/100.0F;
-    int bat = getBatteryLevel();
-    int light = analogRead(LDR_PIN);
+    float p = bme.readPressure() / 100.0F;
+    int bat = map(analogRead(BAT_PIN), 0, 4095, 0, 100);
 
-    // 2. Fetch Internet Data (Time & Air Quality)
     get_date_and_time();
-    get_air_quality(); // This updates the global PM variables
+    get_air_quality();
 
-    // 3. Update LVGL Table
-    if(table){
-        // Ensure we create fresh Strings and pass c_str() immediately
-        // Note: Using individual calls to avoid long blocking
-        lv_table_set_cell_value(table,0,0,"Param");   lv_table_set_cell_value(table,0,1,"Value");
-        
-        lv_table_set_cell_value(table,1,0,"Temp");    lv_table_set_cell_value(table,1,1,(String(t,1)+" C").c_str());
-        lv_table_set_cell_value(table,2,0,"Hum");     lv_table_set_cell_value(table,2,1,(String(h,0)+" %").c_str());
-        lv_table_set_cell_value(table,3,0,"Pres");    lv_table_set_cell_value(table,3,1,(String(p,0)+" hPa").c_str());
-        lv_table_set_cell_value(table,4,0,"Light");   lv_table_set_cell_value(table,4,1,String(light).c_str());
-        lv_table_set_cell_value(table,5,0,"Bat");     lv_table_set_cell_value(table,5,1,(String(bat)+" %").c_str());
-        lv_table_set_cell_value(table,6,0,"Time");    lv_table_set_cell_value(table,6,1,current_time.c_str());
-        lv_table_set_cell_value(table,7,0,"IP");      lv_table_set_cell_value(table,7,1,WiFi.localIP().toString().c_str());
-        
-        // PM & GPS
-        lv_table_set_cell_value(table,8,0,"PM1.0");   lv_table_set_cell_value(table,8,1,String(pm1_0, 1).c_str());
-        lv_table_set_cell_value(table,9,0,"PM2.5");   lv_table_set_cell_value(table,9,1,String(pm2_5, 1).c_str());
-        lv_table_set_cell_value(table,10,0,"PM4.0");  lv_table_set_cell_value(table,10,1,String(pm4_0, 1).c_str());
-        lv_table_set_cell_value(table,11,0,"PM10");   lv_table_set_cell_value(table,11,1,String(pm10, 1).c_str());
-        
-        lv_table_set_cell_value(table,12,0,"Lat");    lv_table_set_cell_value(table,12,1,fakeLat.c_str());
-        lv_table_set_cell_value(table,13,0,"Lng");    lv_table_set_cell_value(table,13,1,fakeLng.c_str());
-    }
+    // --- Update Weather Tab ---
+    String w_txt = "Temperature: " + String(t, 1) + " C\n\n" +
+                   "Humidity: " + String(h, 0) + " %\n\n" +
+                   "Pressure: " + String(p, 0) + " hPa";
+    lv_label_set_text(label_weather, w_txt.c_str());
 
-    // 4. Log & Send
-    logToSD(current_time+","+String(t)+","+String(h)+","+String(p));
-    sendDataToDatabase(t,h,p);
+    // --- Update Air Tab (ALL PM VALUES) ---
+    // Added PM 1.0 and PM 4.0
+    String a_txt = "PM 1.0: " + String(pm1_0, 1) + "\n" +
+                   "PM 2.5: " + String(pm2_5, 1) + "\n" +
+                   "PM 4.0: " + String(pm4_0, 1) + "\n" +
+                   "PM 10:  " + String(pm10, 1) + "\n\n" +
+                   "Quality: " + (pm2_5 < 25 ? "Good" : "Poor");
+    lv_label_set_text(label_air, a_txt.c_str());
+
+    // --- Update System Tab ---
+    String s_txt = "IP: " + WiFi.localIP().toString() + "\n\n" +
+                   "Bat: " + String(bat) + "%\n\n" +
+                   "Lat: " + fakeLat + "\n" + 
+                   "Long: " + fakeLng;
+    lv_label_set_text(label_sys, s_txt.c_str());
+
+    // --- Update Status Bar ---
+    String wifi_stat = (WiFi.status() == WL_CONNECTED) ? "Connected" : "Not connected";
+    String stat = current_date + " " + current_time + " | " + wifi_stat;
+    lv_label_set_text(label_status, stat.c_str());
+
+    sendDataToDatabase(t, h, p);
+    logToSD(current_time + "," + String(t));
 }
-
 // ---------------------------------------------------------
-// 9. GUI CREATION
-// ---------------------------------------------------------
-static void float_button_event_cb(lv_event_t * e){
-    Serial.println("Manual Update Triggered");
-    update_system();
-}
-
-void create_gui(){
-    table = lv_table_create(lv_screen_active());
-    lv_obj_set_size(table,300,200);
-    lv_obj_align(table,LV_ALIGN_TOP_MID,0,10);
-    // Force column width to ensure data fits
-    lv_table_set_col_width(table, 0, 100);
-    lv_table_set_col_width(table, 1, 180);
-
-    lv_obj_t * btn = lv_button_create(lv_screen_active());
-    lv_obj_set_size(btn,50,50);
-    lv_obj_align(btn,LV_ALIGN_BOTTOM_RIGHT,-20,-10);
-    lv_obj_add_event_cb(btn,float_button_event_cb,LV_EVENT_CLICKED,NULL);
-
-    lv_obj_t * lbl = lv_label_create(btn);
-    lv_label_set_text(lbl,LV_SYMBOL_REFRESH);
-    lv_obj_center(lbl);
-}
-
-// ---------------------------------------------------------
-// 10. SETUP
+// 8. SETUP & LOOP
 // ---------------------------------------------------------
 void setup(){
     Serial.begin(115200);
-    
-    // Init Hardware
-    pinMode(CYD_LED_PIN,OUTPUT);
-    digitalWrite(CYD_LED_PIN,HIGH); // Turn off LED (inverted on some boards) or ON depending on logic
+    pinMode(CYD_LED_PIN,OUTPUT); digitalWrite(CYD_LED_PIN,HIGH);
 
-    // Init I2C for BME280
     I2CBME.begin(I2C_SDA,I2C_SCL,100000);
-    if(!bme.begin(0x76,&I2CBME)) {
-        if(!bme.begin(0x77,&I2CBME)) {
-            Serial.println("Could not find BME280 sensor!");
-        }
-    }
+    if(!bme.begin(0x76,&I2CBME)) bme.begin(0x77,&I2CBME);
 
-    // Init TFT
     tft.begin();
-    tft.setRotation(1); // Landscape
+    tft.setRotation(1);
     tft.setSwapBytes(true);
 
-    // Init Touch
     touchSPI.begin(XPT_CLK,XPT_MISO,XPT_MOSI,XPT_CS);
     touchscreen.begin(touchSPI);
-    touchscreen.setRotation(1); // Match TFT rotation
+    touchscreen.setRotation(1);
 
-    // Init LVGL
     lv_init();
     lv_log_register_print_cb(log_print);
     lv_display_t * disp = lv_display_create(SCREEN_WIDTH,SCREEN_HEIGHT);
@@ -345,34 +275,17 @@ void setup(){
     lv_indev_set_type(indev,LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev,my_touchpad_read);
 
-    // Init GUI
     create_gui();
 
-    // Init SD
     SPI.begin(SD_SCK,SD_MISO,SD_MOSI,SD_CS);
-    if(SD.begin(SD_CS)){ 
-        sdAvailable=true; 
-        Serial.println("SD Card mounted.");
-    } else {
-        Serial.println("SD Card Mount Failed");
-    }
+    if(SD.begin(SD_CS)) sdAvailable=true; 
 
-    // Init WiFi
-    Serial.print("Connecting to WiFi");
     WiFi.begin(ssid,password);
-    while(WiFi.status() != WL_CONNECTED) {
-        delay(500);
-        Serial.print(".");
-    }
-    Serial.println("\nWiFi Connected: " + WiFi.localIP().toString());
     
-    // Initial Data Fetch
-    update_system();
+    // Initial fetch
+    if(WiFi.status() == WL_CONNECTED) update_system();
 }
 
-// ---------------------------------------------------------
-// 11. LOOP
-// ---------------------------------------------------------
 void loop(){
     lv_task_handler();
     lv_tick_inc(5);
